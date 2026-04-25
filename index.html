@@ -1,0 +1,1061 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>ICD-10 AI Coder</title>
+
+<!-- Prevent theme flash -->
+<script>
+(function(){
+  const t = localStorage.getItem('icd10-theme');
+  const d = window.matchMedia('(prefers-color-scheme:dark)').matches;
+  if(t==='dark'||(t===null&&d)) document.documentElement.classList.add('dark');
+})();
+</script>
+
+<!-- Tailwind config MUST be before CDN -->
+<script>
+window.tailwind = { config: { darkMode: 'class' } };
+</script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+  /* ── Animations ── */
+  @keyframes spin    { to { transform: rotate(360deg); } }
+  @keyframes fadeUp  { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+  @keyframes slideR  { from { transform:translateX(110%); } to { transform:translateX(0); } }
+  @keyframes pulse   { 0%,100% { opacity:1; } 50% { opacity:.5; } }
+
+  .fade-up  { animation: fadeUp .3s ease both; }
+  .slide-r  { animation: slideR .3s cubic-bezier(.4,0,.2,1) both; }
+
+  .loader {
+    display: inline-block;
+    width: 15px; height: 15px;
+    border: 2.5px solid rgba(99,102,241,.25);
+    border-top-color: #6366f1;
+    border-radius: 50%;
+    animation: spin .65s linear infinite;
+    vertical-align: middle;
+  }
+
+  /* ── Monospace ── */
+  .mono { font-family: 'Courier New', 'Lucida Console', monospace; }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 3px; }
+  .dark ::-webkit-scrollbar-thumb { background: #475569; }
+
+  /* ── Tabs ── */
+  .tab-btn {
+    position: relative; display: flex; align-items: center; gap: 5px;
+    padding: 10px 15px; font-size: 12.5px; font-weight: 500;
+    white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent;
+    transition: color .18s, border-color .18s, background .18s;
+    color: #6b7280;
+  }
+  .tab-btn:hover     { color: #374151; background: rgba(0,0,0,.03); }
+  .tab-btn.active    { color: #2563eb; border-bottom-color: #2563eb; }
+  .dark .tab-btn     { color: #9ca3af; }
+  .dark .tab-btn:hover  { color: #e5e7eb; background: rgba(255,255,255,.04); }
+  .dark .tab-btn.active { color: #60a5fa; border-bottom-color: #60a5fa; }
+
+  /* ── Result cards ── */
+  .result-card {
+    border-left: 3px solid transparent;
+    transition: transform .15s, box-shadow .15s;
+  }
+  .result-card:hover { transform: translateY(-1px); box-shadow: 0 6px 22px rgba(0,0,0,.09); }
+  .dark .result-card:hover { box-shadow: 0 6px 22px rgba(0,0,0,.35); }
+  .bl-blue   { border-left-color: #3b82f6; }
+  .bl-indigo { border-left-color: #6366f1; }
+  .bl-purple { border-left-color: #8b5cf6; }
+  .bl-amber  { border-left-color: #f59e0b; }
+  .bl-gray   { border-left-color: #9ca3af; }
+
+  /* ── Side panel ── */
+  .side-panel {
+    position: fixed; top: 0; right: 0; height: 100dvh;
+    width: 360px; max-width: 93vw; z-index: 50;
+    transform: translateX(110%);
+    transition: transform .3s cubic-bezier(.4,0,.2,1);
+    overflow-y: auto;
+  }
+  .side-panel.open { transform: translateX(0); }
+
+  /* ── Overlay ── */
+  .overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.45);
+    z-index: 40; opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .overlay.show { opacity: 1; pointer-events: all; }
+
+  /* ── Chip ── */
+  .chip {
+    display: inline-flex; align-items: center;
+    padding: 3px 10px; border-radius: 999px;
+    font-size: 11px; cursor: pointer; border: 1px solid;
+    user-select: none; transition: all .14s;
+  }
+
+  /* ── Confidence bar ── */
+  .conf-track { height: 3px; border-radius: 2px; }
+
+  /* ── Focus ring ── */
+  input:focus, textarea:focus, select:focus {
+    outline: none;
+    box-shadow: 0 0 0 2.5px rgba(59,130,246,.38);
+  }
+
+  /* ── Gradient header ── */
+  .header-grad {
+    background: linear-gradient(135deg, #1d4ed8 0%, #4f46e5 50%, #7c3aed 100%);
+  }
+  .dark .header-grad {
+    background: linear-gradient(135deg, #1e3a8a 0%, #312e81 50%, #4c1d95 100%);
+  }
+
+  /* ── Glass card ── */
+  .glass {
+    backdrop-filter: blur(14px);
+    background: rgba(255,255,255,.12);
+    border: 1px solid rgba(255,255,255,.2);
+  }
+
+  /* ── Toast ── */
+  #toast {
+    transition: opacity .25s, transform .25s;
+    transform: translateY(6px);
+  }
+  #toast.show { opacity: 1 !important; transform: translateY(0) !important; pointer-events: auto; }
+</style>
+</head>
+
+<body class="bg-slate-100 dark:bg-gray-950 min-h-screen font-sans text-gray-800 dark:text-gray-100 transition-colors duration-150">
+
+<!-- ═══════════════ OVERLAY ═══════════════ -->
+<div id="overlay" class="overlay" onclick="closePanels()"></div>
+
+<!-- ═══════════════ HISTORY PANEL ═══════════════ -->
+<div id="historyPanel" class="side-panel bg-white dark:bg-gray-900 shadow-2xl border-l border-gray-100 dark:border-gray-800">
+  <div class="sticky top-0 z-10 bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 px-5 py-4 flex items-center justify-between">
+    <div>
+      <h2 class="font-bold text-sm text-gray-800 dark:text-gray-100">Session History</h2>
+      <p class="text-[10px] text-gray-400 mt-0.5">Clears when you close the tab</p>
+    </div>
+    <button onclick="closePanels()" class="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-lg">✕</button>
+  </div>
+  <div id="historyList" class="p-4 space-y-2.5"></div>
+</div>
+
+<!-- ═══════════════ SAVED PANEL ═══════════════ -->
+<div id="savedPanel" class="side-panel bg-white dark:bg-gray-900 shadow-2xl border-l border-gray-100 dark:border-gray-800">
+  <div class="sticky top-0 z-10 bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800 px-5 py-4 flex items-center justify-between">
+    <div>
+      <h2 class="font-bold text-sm text-gray-800 dark:text-gray-100">Saved Codes</h2>
+      <p class="text-[10px] text-gray-400 mt-0.5">Persists across sessions</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <button onclick="clearSaved()" class="text-[10px] text-red-400 hover:text-red-600 border border-red-200 dark:border-red-800 px-2 py-1 rounded-lg">Clear all</button>
+      <button onclick="closePanels()" class="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-lg">✕</button>
+    </div>
+  </div>
+  <div id="savedList" class="p-4"></div>
+</div>
+
+<!-- ═══════════════ HEADER ═══════════════ -->
+<header class="header-grad text-white shadow-xl">
+  <div class="max-w-4xl mx-auto px-4 py-4 flex items-center gap-3">
+    <!-- Logo -->
+    <div class="glass rounded-2xl p-2.5 text-2xl select-none shrink-0">🏥</div>
+    <!-- Title -->
+    <div class="flex-1 min-w-0">
+      <h1 class="text-lg font-extrabold tracking-tight leading-tight">ICD-10 AI Coder</h1>
+      <p class="text-purple-200 text-[11px] mt-0.5 hidden sm:block">AI-powered medical coding assistant · 4 lookup modes</p>
+    </div>
+    <!-- Actions -->
+    <div class="flex items-center gap-1.5">
+      <button onclick="openPanel('historyPanel')" title="History"
+        class="glass hover:bg-white/20 px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center gap-1.5 transition-all">
+        <span>📋</span><span class="hidden sm:inline">History</span>
+        <span id="historyBadge" class="hidden bg-blue-400 text-white rounded-full w-4 h-4 items-center justify-center font-bold text-[9px] flex">0</span>
+      </button>
+      <button onclick="openPanel('savedPanel')" title="Saved"
+        class="glass hover:bg-white/20 px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center gap-1.5 transition-all">
+        <span>⭐</span><span class="hidden sm:inline">Saved</span>
+        <span id="savedBadge" class="hidden bg-yellow-400 text-gray-800 rounded-full w-4 h-4 items-center justify-center font-bold text-[9px] flex">0</span>
+      </button>
+      <button onclick="toggleTheme()" id="themeBtn" title="Toggle theme"
+        class="glass hover:bg-white/20 w-9 h-9 rounded-xl flex items-center justify-center text-base transition-all">
+        <span id="themeIcon">🌙</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- ═══════════════ MAIN ═══════════════ -->
+<main class="max-w-4xl mx-auto px-4 py-6 space-y-5">
+
+  <!-- ── API SETTINGS ── -->
+  <div class="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800">
+    <button onclick="toggleSettings()" class="w-full px-5 py-4 flex items-center gap-2.5 text-left group">
+      <div class="w-7 h-7 bg-blue-100 dark:bg-blue-900/40 rounded-lg flex items-center justify-center text-sm shrink-0">⚙️</div>
+      <span class="font-semibold text-sm text-gray-800 dark:text-gray-100">API Settings</span>
+      <span class="ml-auto text-[10px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-700 px-2 py-0.5 rounded-full flex items-center gap-1">
+        🔒 Key stays in your browser only
+      </span>
+      <span id="settingsChevron" class="text-gray-400 text-xs transition-transform duration-200 ml-1">▲</span>
+    </button>
+    <div id="settingsBody" class="px-5 pb-5 border-t border-gray-50 dark:border-gray-800">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">AI Provider</label>
+          <select id="apiProvider" onchange="onProviderChange()"
+            class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2.5 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 transition-colors">
+            <option value="claude">Claude (Anthropic)</option>
+            <option value="openai">OpenAI (GPT-4o)</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">
+            API Key <span id="apiKeyHint" class="normal-case font-normal text-gray-400">(sk-ant-...)</span>
+          </label>
+          <div class="relative">
+            <input type="password" id="apiKey" placeholder="Paste your API key here"
+              class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2.5 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 pr-14 transition-colors placeholder:text-gray-400 dark:placeholder:text-gray-600">
+            <button onclick="toggleKey(this)"
+              class="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-blue-500 hover:text-blue-700 font-semibold">Show</button>
+          </div>
+        </div>
+      </div>
+      <div id="modelInfo" class="mt-3 text-[11px] bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800 rounded-xl px-3.5 py-2.5 text-blue-700 dark:text-blue-300 flex items-center gap-2">
+        🤖 <span>Using <strong>claude-sonnet-4-6</strong> — Best model for medical text &amp; ICD-10 coding guidelines</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── TABS ── -->
+  <div class="bg-white dark:bg-gray-900 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800 overflow-hidden">
+
+    <!-- Tab bar -->
+    <div class="flex overflow-x-auto border-b border-gray-100 dark:border-gray-800 px-2 gap-1">
+      <button class="tab-btn active" onclick="switchTab('notes',this)"     id="tab-notes">     📄 Clinical Notes</button>
+      <button class="tab-btn"        onclick="switchTab('disease',this)"   id="tab-disease">   🔬 Disease Lookup</button>
+      <button class="tab-btn"        onclick="switchTab('condition',this)" id="tab-condition"> 🩺 Disease + Condition</button>
+      <button class="tab-btn"        onclick="switchTab('validator',this)" id="tab-validator"> ✅ Code Validator</button>
+    </div>
+
+    <!-- ── Pane 1: Clinical Notes ── -->
+    <div id="pane-notes" class="p-5">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-[11px] text-gray-500 dark:text-gray-400">Paste discharge summaries, progress notes, or op reports — AI extracts all reportable codes</p>
+        <button onclick="fillExample('notes')"
+          class="chip text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/20 hover:bg-blue-100 dark:hover:bg-blue-900/40 shrink-0 ml-2">
+          Try Example
+        </button>
+      </div>
+      <textarea id="notes-input" rows="8" oninput="updateCharCount()"
+        placeholder="Paste clinical notes here...
+
+Example: Patient is a 68-year-old female with acute exacerbation of COPD. Also has type 2 diabetes with diabetic peripheral angiopathy. Comorbidities include essential hypertension, hyperlipidemia, and obesity (BMI 36.2). History of major depressive disorder on antidepressant therapy. Chronic low back pain due to lumbar degenerative disc disease."
+        class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 resize-none leading-relaxed placeholder:text-gray-400 dark:placeholder:text-gray-600 transition-colors"></textarea>
+      <div class="flex items-center justify-between mt-3">
+        <span id="charCount" class="text-[11px] text-gray-400">0 characters</span>
+        <div class="flex gap-2">
+          <button onclick="clearAll()" class="px-3.5 py-2 text-[11px] font-medium text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">Clear</button>
+          <button id="btn-notes" onclick="analyzeNotes()"
+            class="px-5 py-2 text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors flex items-center gap-2">
+            <span class="btn-icon">🔍</span><span class="btn-text">Analyze &amp; Get Codes</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Pane 2: Disease Lookup ── -->
+    <div id="pane-disease" class="p-5 hidden">
+      <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-4">Type a disease name — AI returns the primary ICD-10-CM code plus common variants</p>
+      <div class="mb-4">
+        <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Disease Name</label>
+        <input type="text" id="disease-input"
+          placeholder="e.g., Hypertension, Pneumonia, Type 2 Diabetes, Asthma..."
+          onkeydown="if(event.key==='Enter') lookupDisease()"
+          class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-600 transition-colors">
+      </div>
+      <div class="mb-5">
+        <p class="text-[10px] text-gray-400 dark:text-gray-500 mb-2 uppercase tracking-wider font-semibold">Quick examples — click to fill</p>
+        <div class="flex flex-wrap gap-1.5">
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Hypertension')">Hypertension</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Pneumonia')">Pneumonia</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Acute Myocardial Infarction')">Acute MI</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Asthma')">Asthma</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('COPD')">COPD</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Major Depressive Disorder')">Depression</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Atrial Fibrillation')">Atrial Fibrillation</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Sepsis')">Sepsis</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Stroke')">Stroke</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Chronic Kidney Disease')">CKD</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Heart Failure')">Heart Failure</span>
+          <span class="chip text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20" onclick="setDisease('Anemia')">Anemia</span>
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button id="btn-disease" onclick="lookupDisease()"
+          class="px-5 py-2 text-[11px] font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors flex items-center gap-2">
+          <span class="btn-icon">🔬</span><span class="btn-text">Find ICD-10 Code</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ── Pane 3: Disease + Condition ── -->
+    <div id="pane-condition" class="p-5 hidden">
+      <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-4">Combine a disease with its complication or manifestation to get the most precise combination code</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Primary Disease</label>
+          <input type="text" id="cond-disease" placeholder="e.g., Type 2 Diabetes"
+            class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2.5 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-600 transition-colors">
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Condition / Complication</label>
+          <input type="text" id="cond-detail" placeholder="e.g., with chronic kidney disease stage 3"
+            onkeydown="if(event.key==='Enter') lookupCondition()"
+            class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2.5 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-600 transition-colors">
+        </div>
+      </div>
+      <div class="mb-5">
+        <p class="text-[10px] text-gray-400 dark:text-gray-500 mb-2 uppercase tracking-wider font-semibold">Examples — click to fill</p>
+        <div class="flex flex-wrap gap-1.5">
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Type 2 Diabetes','with chronic kidney disease, stage 3')">DM2 + CKD Stage 3</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Type 2 Diabetes','with diabetic peripheral neuropathy')">DM2 + Neuropathy</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Heart Failure','systolic, chronic')">Heart Failure Systolic</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Pneumonia','due to Streptococcus pneumoniae')">Pneumonia (Strep)</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Asthma','moderate persistent, uncomplicated')">Asthma Moderate</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Hypertension','with stage 4 chronic kidney disease')">HTN + CKD Stage 4</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('COPD','with acute exacerbation')">COPD Exacerbation</span>
+          <span class="chip text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/20 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" onclick="setCondition('Atrial Fibrillation','typical flutter')">AFib Flutter</span>
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button id="btn-condition" onclick="lookupCondition()"
+          class="px-5 py-2 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors flex items-center gap-2">
+          <span class="btn-icon">🩺</span><span class="btn-text">Get Specific Code</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ── Pane 4: Code Validator ── -->
+    <div id="pane-validator" class="p-5 hidden">
+      <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-4">Enter any ICD-10-CM code to validate it and get the full description, chapter, billing status, coding tips, and related codes</p>
+      <div class="mb-4">
+        <label class="block text-[11px] font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">ICD-10-CM Code</label>
+        <input type="text" id="validator-input" maxlength="10"
+          placeholder="e.g., E11.65, I10, J18.9, M54.5..."
+          onkeydown="if(event.key==='Enter') validateCode()"
+          class="w-full border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 text-sm bg-white dark:bg-gray-800 dark:text-gray-100 mono tracking-widest uppercase placeholder:text-gray-400 dark:placeholder:text-gray-600 placeholder:font-sans placeholder:tracking-normal placeholder:normal-case transition-colors">
+      </div>
+      <div class="mb-5">
+        <p class="text-[10px] text-gray-400 dark:text-gray-500 mb-2 uppercase tracking-wider font-semibold">Example codes</p>
+        <div class="flex flex-wrap gap-1.5">
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('E11.65')">E11.65</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('I10')">I10</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('J18.9')">J18.9</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('M54.5')">M54.5</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('F32.1')">F32.1</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('N18.3')">N18.3</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('I50.22')">I50.22</span>
+          <span class="chip mono text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 tracking-wide" onclick="setValidator('J45.31')">J45.31</span>
+        </div>
+      </div>
+      <div class="flex justify-end">
+        <button id="btn-validator" onclick="validateCode()"
+          class="px-5 py-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-colors flex items-center gap-2">
+          <span class="btn-icon">✅</span><span class="btn-text">Validate Code</span>
+        </button>
+      </div>
+    </div>
+
+  </div><!-- end tabs card -->
+
+  <!-- ── ERROR BOX ── -->
+  <div id="errorBox" class="hidden bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl p-4 text-red-700 dark:text-red-400 text-sm flex gap-2.5 items-start fade-up">
+    <span class="text-base mt-0.5 shrink-0">❌</span>
+    <span id="errorMsg"></span>
+  </div>
+
+  <!-- ── STANDARD RESULTS (Notes / Disease / Condition) ── -->
+  <div id="resultsSection" class="hidden">
+    <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+      <h2 class="font-bold text-sm text-gray-800 dark:text-gray-100 flex items-center gap-2">
+        📊 Suggested ICD-10-CM Codes
+        <span id="codeCount" class="text-[10px] font-normal text-gray-400 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-full"></span>
+      </h2>
+      <div class="flex gap-2">
+        <button onclick="exportCSV()"
+          class="text-[11px] text-gray-500 dark:text-gray-400 border border-gray-200 dark:border-gray-700 px-3 py-1.5 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-center gap-1">
+          📥 Export CSV
+        </button>
+        <button onclick="copyAllCodes()"
+          class="text-[11px] text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-700 px-3 py-1.5 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors">
+          Copy All
+        </button>
+      </div>
+    </div>
+    <div id="codesContainer" class="space-y-3"></div>
+    <div id="summaryBox" class="hidden mt-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl p-4 text-xs text-gray-600 dark:text-gray-400 leading-relaxed"></div>
+    <div id="noteBox"    class="hidden mt-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-3 text-xs text-amber-800 dark:text-amber-400 leading-relaxed"></div>
+    <div class="mt-4 p-3 bg-red-50 dark:bg-red-900/10 border border-red-100 dark:border-red-900/40 rounded-xl text-[11px] text-red-600 dark:text-red-400 leading-relaxed">
+      ⚠️ <strong>Disclaimer:</strong> AI-generated codes are suggestions only. Always verify with a certified coder (CPC/CCS) and the official ICD-10-CM tabular list before use in billing or clinical documentation.
+    </div>
+  </div>
+
+  <!-- ── VALIDATOR RESULT ── -->
+  <div id="validatorResult" class="hidden"></div>
+
+</main>
+
+<!-- ═══════════════ FOOTER ═══════════════ -->
+<footer class="border-t border-gray-200 dark:border-gray-800 mt-6">
+  <div class="max-w-4xl mx-auto px-4 py-5 flex flex-col sm:flex-row items-center justify-between gap-3">
+    <div class="text-center sm:text-left">
+      <p class="text-xs text-gray-500 dark:text-gray-400">
+Developed by 
+<a href="https://www.instagram.com/theshaguntyagi/" 
+   target="_blank" 
+   rel="noopener noreferrer"
+   class="font-semibold text-gray-700 dark:text-gray-300 hover:underline">
+   Shagun
+</a>       
+ <span class="mx-1.5 text-gray-300 dark:text-gray-600">·</span>
+        <span class="text-gray-400 dark:text-gray-500">ICD-10 AI Coder</span>
+      </p>
+      <p class="text-[10px] text-gray-400 dark:text-gray-600 mt-0.5">Your API key is never stored on any server</p>
+    </div>
+    <div class="flex items-center gap-3 text-[11px] text-gray-400 dark:text-gray-500">
+      <span>Powered by</span>
+      <span class="px-2 py-0.5 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 rounded-full font-medium">Claude & GPT-4o</span>
+      <span>&amp;</span>
+      <span class="px-2 py-0.5 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded-full font-medium">Crafted by ❤️</span>
+    </div>
+  </div>
+</footer>
+
+<!-- ═══════════════ TOAST ═══════════════ -->
+<div id="toast"
+  class="fixed bottom-6 right-6 z-[60] text-white text-xs px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 opacity-0 pointer-events-none"
+  style="background:rgba(17,24,39,.92);backdrop-filter:blur(8px);">
+</div>
+
+<!-- ═══════════════════════════════════════════════════════
+     JAVASCRIPT
+═══════════════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+// ─── STATE ────────────────────────────────────────────
+let currentTab = 'notes';
+let sessionHistory = [];
+let toastTimer = null;
+
+// ─── THEME ────────────────────────────────────────────
+function toggleTheme() {
+  const dark = document.documentElement.classList.toggle('dark');
+  localStorage.setItem('icd10-theme', dark ? 'dark' : 'light');
+  updateThemeIcon();
+}
+function updateThemeIcon() {
+  const dark = document.documentElement.classList.contains('dark');
+  document.getElementById('themeIcon').textContent = dark ? '☀️' : '🌙';
+}
+updateThemeIcon();
+
+// ─── SETTINGS ─────────────────────────────────────────
+let settingsOpen = true;
+function toggleSettings() {
+  settingsOpen = !settingsOpen;
+  document.getElementById('settingsBody').style.display = settingsOpen ? '' : 'none';
+  document.getElementById('settingsChevron').style.transform = settingsOpen ? '' : 'rotate(180deg)';
+}
+function onProviderChange() {
+  const p = document.getElementById('apiProvider').value;
+  document.getElementById('apiKeyHint').textContent = p === 'claude' ? '(sk-ant-...)' : '(sk-...)';
+  document.getElementById('modelInfo').innerHTML = p === 'claude'
+    ? '🤖 <span>Using <strong>claude-sonnet-4-6</strong> — Best for medical text &amp; ICD-10 coding guidelines</span>'
+    : '🤖 <span>Using <strong>gpt-4o</strong> — OpenAI flagship with strong clinical understanding</span>';
+}
+function toggleKey(btn) {
+  const inp = document.getElementById('apiKey');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+  btn.textContent = inp.type === 'password' ? 'Show' : 'Hide';
+}
+
+// ─── TABS ─────────────────────────────────────────────
+function switchTab(tab, btn) {
+  ['notes','disease','condition','validator'].forEach(t => {
+    document.getElementById('pane-'+t).classList.add('hidden');
+    document.getElementById('tab-'+t).classList.remove('active');
+  });
+  document.getElementById('pane-'+tab).classList.remove('hidden');
+  btn.classList.add('active');
+  currentTab = tab;
+  hideResults(); hideError();
+}
+
+// ─── CHAR COUNT ───────────────────────────────────────
+function updateCharCount() {
+  const n = document.getElementById('notes-input').value.length;
+  document.getElementById('charCount').textContent = n.toLocaleString() + ' characters';
+}
+
+function clearAll() {
+  document.getElementById('notes-input').value = '';
+  updateCharCount();
+  hideResults(); hideError();
+}
+
+// ─── FILL HELPERS ─────────────────────────────────────
+const EXAMPLE_NOTE = `Patient is a 68-year-old female admitted with acute exacerbation of chronic obstructive pulmonary disease (COPD). She also has type 2 diabetes mellitus with diabetic peripheral angiopathy. Comorbidities include essential hypertension, hyperlipidemia, and morbid obesity (BMI 38.5). History of major depressive disorder, currently on antidepressant therapy. Chronic low back pain secondary to lumbar degenerative disc disease with radiculopathy.`;
+
+function fillExample(mode) {
+  if (mode === 'notes') {
+    document.getElementById('notes-input').value = EXAMPLE_NOTE;
+    updateCharCount();
+  }
+}
+function setDisease(name)   { document.getElementById('disease-input').value = name; document.getElementById('disease-input').focus(); }
+function setCondition(d,c)  { document.getElementById('cond-disease').value = d; document.getElementById('cond-detail').value = c; document.getElementById('cond-detail').focus(); }
+function setValidator(code) { document.getElementById('validator-input').value = code; document.getElementById('validator-input').focus(); }
+
+// ─── SYSTEM PROMPTS ───────────────────────────────────
+const JSON_RULES = `
+Return ONLY valid JSON — no markdown, no backticks, no explanation.
+confidence must be exactly: High | Medium | Low
+category must be exactly: Principal Diagnosis | Secondary Diagnosis | Comorbidity | Symptom | Other`;
+
+const PROMPT_NOTES = `You are a certified ICD-10-CM medical coder (CPC, CCS) with deep knowledge of AHA Coding Clinic, UHDDS, and official ICD-10-CM guidelines. Analyze the clinical documentation and identify ALL reportable diagnoses. Sequence principal diagnosis first, then additional diagnoses and comorbidities. Use the most specific code available. ${JSON_RULES}
+
+Return:
+{
+  "codes": [
+    { "code": "J44.1", "description": "Chronic obstructive pulmonary disease with acute exacerbation", "rationale": "Principal diagnosis per admission documentation", "confidence": "High", "category": "Principal Diagnosis" }
+  ],
+  "summary": "Brief summary of sequencing rationale.",
+  "note": "Any important coding note or documentation tip, or omit if none."
+}`;
+
+const PROMPT_DISEASE = `You are a certified ICD-10-CM medical coder. The user provides a disease name. Return the primary ICD-10-CM code first, then up to 4 common variants or related codes if relevant. Use unspecified codes when no further detail is given. ${JSON_RULES}
+
+Return:
+{
+  "codes": [
+    { "code": "I10", "description": "Essential (primary) hypertension", "rationale": "Default code when no further specification is documented", "confidence": "High", "category": "Principal Diagnosis" }
+  ],
+  "summary": "Brief explanation of code selection.",
+  "note": "Optional documentation requirement or coding tip."
+}`;
+
+const PROMPT_CONDITION = `You are a certified ICD-10-CM medical coder. The user gives a disease AND a specific condition or complication. Find the single most specific combination code available. If an etiology/manifestation convention applies, list both codes. ${JSON_RULES}
+
+Return:
+{
+  "codes": [
+    { "code": "E11.22", "description": "Type 2 diabetes mellitus with diabetic chronic kidney disease, stage 3", "rationale": "Most specific combination code for the disease and condition given", "confidence": "High", "category": "Principal Diagnosis" }
+  ],
+  "summary": "Why this specific code was selected.",
+  "note": "Any additional codes required (e.g., N18.3 must also be assigned), or omit if none."
+}`;
+
+const PROMPT_VALIDATOR = `You are a certified ICD-10-CM medical coder. Validate the provided code and return full details. ${JSON_RULES.replace('confidence','').replace('category','')}
+
+Return ONLY:
+{
+  "valid": true,
+  "code": "E11.65",
+  "description": "Full official ICD-10-CM description",
+  "is_billable": true,
+  "chapter": "Chapter 4: Endocrine, Nutritional and Metabolic Diseases",
+  "block": "E08-E13 Diabetes mellitus",
+  "category_label": "E11 Type 2 diabetes mellitus",
+  "coding_tips": "Key documentation requirements or important coder notes",
+  "guidelines": "Relevant ICD-10-CM official guideline excerpt",
+  "related_codes": [
+    { "code": "E11.649", "description": "Type 2 DM with hypoglycemia without coma" }
+  ],
+  "summary": "five sentence validity and usage summary."
+}`;
+
+// ─── API CALL ─────────────────────────────────────────
+async function callAI(systemPrompt, userContent) {
+  const apiKey   = document.getElementById('apiKey').value.trim();
+  const provider = document.getElementById('apiProvider').value;
+  if (!apiKey) throw new Error('Please enter your API key in Settings above.');
+
+  if (provider === 'claude') {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userContent }]
+      })
+    });
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error('Invalid Claude API key. Get yours at console.anthropic.com');
+      if (res.status === 429) throw new Error('Rate limit reached. Please wait a moment and try again.');
+      throw new Error('Claude API error ' + res.status + ': ' + (e.error?.message || 'Unknown'));
+    }
+    const d = await res.json();
+    return d.content[0].text;
+
+  } else {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model: 'gpt-4o',
+        response_format: { type: 'json_object' },
+        max_tokens: 2048,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent }
+        ]
+      })
+    });
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error('Invalid OpenAI API key. Get yours at platform.openai.com');
+      if (res.status === 429) throw new Error('Rate limit reached. Please wait a moment and try again.');
+      throw new Error('OpenAI API error ' + res.status + ': ' + (e.error?.message || 'Unknown'));
+    }
+    const d = await res.json();
+    return d.choices[0].message.content;
+  }
+}
+
+function parseAI(text) {
+  try {
+    const clean = text.trim().replace(/^```json\s*/i,'').replace(/^```/,'').replace(/```\s*$/,'');
+    return JSON.parse(clean);
+  } catch {
+    throw new Error('Could not parse AI response. Please try again.');
+  }
+}
+
+// ─── MODE HANDLERS ────────────────────────────────────
+async function analyzeNotes() {
+  const notes = document.getElementById('notes-input').value.trim();
+  if (!notes)          return showError('Please paste clinical documentation first.');
+  if (notes.length<30) return showError('Documentation seems too short. Please paste more detail.');
+  await runQuery('notes', PROMPT_NOTES, 'Clinical Documentation:\n\n' + notes, notes.slice(0,80)+'…');
+}
+
+async function lookupDisease() {
+  const d = document.getElementById('disease-input').value.trim();
+  if (!d) return showError('Please enter a disease name.');
+  await runQuery('disease', PROMPT_DISEASE, 'Disease name: ' + d, d);
+}
+
+async function lookupCondition() {
+  const dis = document.getElementById('cond-disease').value.trim();
+  const det = document.getElementById('cond-detail').value.trim();
+  if (!dis) return showError('Please enter the primary disease.');
+  if (!det) return showError('Please enter the condition or complication.');
+  await runQuery('condition', PROMPT_CONDITION,
+    'Primary disease: ' + dis + '\nCondition/complication: ' + det,
+    dis + ' + ' + det);
+}
+
+async function validateCode() {
+  const code = document.getElementById('validator-input').value.trim().toUpperCase();
+  if (!code) return showError('Please enter an ICD-10-CM code.');
+  if (!/^[A-Z][0-9]/i.test(code)) return showError('ICD-10-CM codes start with a letter then digits (e.g., E11.65, I10).');
+  setLoading('validator', true);
+  hideError(); hideResults();
+  try {
+    const raw  = await callAI(PROMPT_VALIDATOR, 'Validate ICD-10-CM code: ' + code);
+    const data = parseAI(raw);
+    renderValidator(data);
+    addHistory({ mode:'Code Validator', input:code, codes:[{code:data.code, description:data.description}] });
+  } catch(e) { showError(e.message); }
+  finally { setLoading('validator', false); }
+}
+
+async function runQuery(mode, prompt, userMsg, historyInput) {
+  setLoading(mode, true);
+  hideError(); hideResults();
+  try {
+    const raw  = await callAI(prompt, userMsg);
+    const data = parseAI(raw);
+    if (!data.codes?.length) throw new Error('No codes returned. Please try rephrasing your input.');
+    renderStandard(data);
+    addHistory({ mode: modeLabel(mode), input: historyInput, codes: data.codes });
+  } catch(e) { showError(e.message); }
+  finally { setLoading(mode, false); }
+}
+
+function modeLabel(m) {
+  return { notes:'Clinical Notes', disease:'Disease Lookup', condition:'Condition Coding' }[m] || m;
+}
+
+// ─── RENDER STANDARD ──────────────────────────────────
+const CONF = {
+  High:   { badge:'bg-green-100 dark:bg-green-900/40 text-green-800 dark:text-green-300 border-green-200 dark:border-green-700', bar:'bg-green-500', w:'100%' },
+  Medium: { badge:'bg-yellow-100 dark:bg-yellow-900/40 text-yellow-800 dark:text-yellow-300 border-yellow-200 dark:border-yellow-700', bar:'bg-yellow-400', w:'60%' },
+  Low:    { badge:'bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300 border-red-200 dark:border-red-700', bar:'bg-red-400', w:'30%' }
+};
+const CAT = {
+  'Principal Diagnosis': { badge:'bg-blue-600',   border:'bl-blue' },
+  'Secondary Diagnosis': { badge:'bg-indigo-500', border:'bl-indigo' },
+  'Comorbidity':         { badge:'bg-purple-500', border:'bl-purple' },
+  'Symptom':             { badge:'bg-amber-500',  border:'bl-amber' },
+  'Other':               { badge:'bg-gray-500',   border:'bl-gray' }
+};
+
+function renderStandard(data) {
+  const box = document.getElementById('codesContainer');
+  box.innerHTML = '';
+  document.getElementById('codeCount').textContent =
+    data.codes.length + ' code' + (data.codes.length !== 1 ? 's' : '') + ' found';
+
+  data.codes.forEach((item, i) => {
+    const cf = CONF[item.confidence] || CONF.Medium;
+    const ct = CAT[item.category]    || CAT.Other;
+    const el = document.createElement('div');
+    el.className = `result-card ${ct.border} bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-xl p-4 fade-up`;
+    el.style.animationDelay = (i * 55) + 'ms';
+    el.innerHTML = `
+      <div class="flex items-start gap-3">
+        <div class="shrink-0 w-6 h-6 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 text-[10px] flex items-center justify-center font-bold mt-0.5">${i+1}</div>
+        <div class="flex-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
+            <span class="mono text-base font-bold text-blue-700 dark:text-blue-400 tracking-wide">${esc(item.code)}</span>
+            <span class="text-[10px] px-2 py-0.5 rounded-full border font-semibold ${cf.badge}">${esc(item.confidence)}</span>
+            <span class="text-[10px] px-2 py-0.5 rounded-full text-white font-semibold ${ct.badge}">${esc(item.category)}</span>
+          </div>
+          <div class="w-20 h-1 rounded-full bg-gray-100 dark:bg-gray-700 mb-2 overflow-hidden">
+            <div class="h-full rounded-full ${cf.bar} transition-all duration-700" style="width:${cf.w}"></div>
+          </div>
+          <p class="text-gray-800 dark:text-gray-100 text-sm font-semibold mb-1 leading-snug">${esc(item.description)}</p>
+          <p class="text-gray-500 dark:text-gray-400 text-xs leading-relaxed">
+            <span class="text-gray-400 dark:text-gray-500 font-medium">Rationale — </span>${esc(item.rationale)}
+          </p>
+        </div>
+        <div class="flex flex-col gap-1.5 shrink-0 ml-1">
+          <button onclick="copyCode('${esc(item.code)}')"
+            class="text-[10px] font-semibold text-blue-500 dark:text-blue-400 border border-blue-200 dark:border-blue-700 px-2.5 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors">Copy</button>
+          <button onclick="saveCode('${esc(item.code)}','${esc(item.description)}')"
+            class="text-[10px] font-semibold text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-700 px-2.5 py-1 rounded-lg hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-colors">⭐ Save</button>
+        </div>
+      </div>`;
+    box.appendChild(el);
+  });
+
+  const sumBox = document.getElementById('summaryBox');
+  if (data.summary) {
+    sumBox.innerHTML = '<span class="font-semibold text-gray-700 dark:text-gray-300">📝 Coding Summary: </span>' + esc(data.summary);
+    sumBox.classList.remove('hidden');
+  } else sumBox.classList.add('hidden');
+
+  const nBox = document.getElementById('noteBox');
+  if (data.note) {
+    nBox.innerHTML = '📌 <strong>Note: </strong>' + esc(data.note);
+    nBox.classList.remove('hidden');
+  } else nBox.classList.add('hidden');
+
+  document.getElementById('resultsSection').classList.remove('hidden');
+  document.getElementById('resultsSection').scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+// ─── RENDER VALIDATOR ─────────────────────────────────
+function renderValidator(d) {
+  const el = document.getElementById('validatorResult');
+  const valid    = d.valid !== false;
+  const billable = d.is_billable !== false;
+
+  el.innerHTML = `
+  <div class="space-y-4 fade-up">
+    <!-- Status banner -->
+    <div class="${valid ? 'bg-green-50 dark:bg-green-900/20 border-green-200 dark:border-green-800' : 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800'} border rounded-2xl p-5">
+      <div class="flex items-start gap-4 flex-wrap">
+        <div class="text-3xl">${valid ? '✅' : '❌'}</div>
+        <div class="flex-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2 mb-1.5">
+            <span class="mono text-xl font-extrabold ${valid ? 'text-green-800 dark:text-green-300' : 'text-red-700 dark:text-red-400'} tracking-widest">${esc(d.code||'')}</span>
+            <span class="text-[10px] px-2 py-0.5 rounded-full border font-bold ${valid ? 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-300 border-green-300 dark:border-green-700' : 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700'}">${valid ? '✓ Valid' : '✗ Invalid'}</span>
+            ${billable ? '<span class="text-[10px] px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-700 font-bold">💳 Billable</span>' : '<span class="text-[10px] px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border border-gray-200 dark:border-gray-700 font-bold">Non-billable (header code)</span>'}
+          </div>
+          <p class="text-sm font-bold text-gray-800 dark:text-gray-100 mb-1 leading-snug">${esc(d.description||'')}</p>
+          <p class="text-xs text-gray-500 dark:text-gray-400">${esc(d.summary||'')}</p>
+        </div>
+        <button onclick="copyCode('${esc(d.code||'')}')"
+          class="shrink-0 text-[11px] font-semibold text-blue-500 border border-blue-200 dark:border-blue-700 px-3 py-1.5 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors self-start">Copy</button>
+      </div>
+    </div>
+
+    <!-- Details grid -->
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      ${infoCard('Chapter', d.chapter)}
+      ${infoCard('Block', d.block)}
+      ${infoCard('Category', d.category_label)}
+    </div>
+
+    ${d.coding_tips ? `
+    <div class="bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800 rounded-xl p-4">
+      <p class="text-[11px] font-bold text-blue-700 dark:text-blue-300 mb-1.5 uppercase tracking-wider">💡 Coding Tips</p>
+      <p class="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">${esc(d.coding_tips)}</p>
+    </div>` : ''}
+
+    ${d.guidelines ? `
+    <div class="bg-purple-50 dark:bg-purple-900/20 border border-purple-100 dark:border-purple-800 rounded-xl p-4">
+      <p class="text-[11px] font-bold text-purple-700 dark:text-purple-300 mb-1.5 uppercase tracking-wider">📖 Official Guidelines</p>
+      <p class="text-xs text-purple-800 dark:text-purple-300 leading-relaxed">${esc(d.guidelines)}</p>
+    </div>` : ''}
+
+    ${d.related_codes?.length ? `
+    <div class="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-xl p-4">
+      <p class="text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-3 uppercase tracking-wider">🔗 Related Codes</p>
+      <div class="space-y-0 divide-y divide-gray-50 dark:divide-gray-800">
+        ${d.related_codes.map(r => `
+        <div class="flex items-center justify-between gap-3 py-2">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="mono text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0">${esc(r.code)}</span>
+            <span class="text-xs text-gray-600 dark:text-gray-400 truncate">${esc(r.description)}</span>
+          </div>
+          <button onclick="copyCode('${esc(r.code)}')" class="shrink-0 text-[10px] text-blue-400 border border-blue-200 dark:border-blue-800 px-2 py-0.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/20">Copy</button>
+        </div>`).join('')}
+      </div>
+    </div>` : ''}
+
+    <div class="p-3 bg-amber-50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/40 rounded-xl text-[11px] text-amber-700 dark:text-amber-400">
+      ⚠️ Always verify with the official ICD-10-CM tabular list and coding guidelines before clinical or billing use.
+    </div>
+  </div>`;
+
+  el.classList.remove('hidden');
+  el.scrollIntoView({ behavior:'smooth', block:'start' });
+}
+
+function infoCard(label, val) {
+  if (!val) return '';
+  return `<div class="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-xl p-3.5">
+    <p class="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider font-semibold mb-1">${esc(label)}</p>
+    <p class="text-xs text-gray-700 dark:text-gray-300 font-medium leading-snug">${esc(val)}</p>
+  </div>`;
+}
+
+// ─── HISTORY ──────────────────────────────────────────
+const MODE_ICON = { 'Clinical Notes':'📄', 'Disease Lookup':'🔬', 'Condition Coding':'🩺', 'Code Validator':'✅' };
+
+function addHistory(entry) {
+  sessionHistory.unshift({ ...entry, time: new Date() });
+  if (sessionHistory.length > 25) sessionHistory.pop();
+  const badge = document.getElementById('historyBadge');
+  badge.textContent = sessionHistory.length;
+  badge.classList.remove('hidden');
+  badge.style.display = 'flex';
+}
+
+function renderHistory() {
+  const list = document.getElementById('historyList');
+  if (!sessionHistory.length) {
+    list.innerHTML = '<div class="text-xs text-gray-400 text-center py-10">No history yet.<br>Start analyzing to see results here.</div>';
+    return;
+  }
+  list.innerHTML = sessionHistory.map(h => {
+    const codes = (h.codes || []).map(c => c.code).join(', ') || '—';
+    const time  = h.time.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+    return `
+    <div class="border border-gray-100 dark:border-gray-800 rounded-xl p-3 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition-colors cursor-default">
+      <div class="flex items-center gap-2 mb-1.5">
+        <span class="text-sm">${MODE_ICON[h.mode]||'📋'}</span>
+        <span class="text-[11px] font-bold text-gray-700 dark:text-gray-300">${esc(h.mode)}</span>
+        <span class="ml-auto text-[10px] text-gray-400">${time}</span>
+      </div>
+      <p class="text-[11px] text-gray-500 dark:text-gray-400 mb-1.5 truncate">${esc(h.input)}</p>
+      <p class="text-[10px] mono text-blue-600 dark:text-blue-400 font-semibold truncate">${esc(codes)}</p>
+    </div>`;
+  }).join('');
+}
+
+// ─── SAVED CODES ──────────────────────────────────────
+function getSaved() {
+  try { return JSON.parse(localStorage.getItem('icd10-saved') || '[]'); } catch { return []; }
+}
+function putSaved(arr) {
+  localStorage.setItem('icd10-saved', JSON.stringify(arr));
+  const badge = document.getElementById('savedBadge');
+  if (arr.length) { badge.textContent = arr.length; badge.classList.remove('hidden'); badge.style.display = 'flex'; }
+  else { badge.classList.add('hidden'); }
+}
+function saveCode(code, description) {
+  const saved = getSaved();
+  if (saved.find(s => s.code === code)) { showToast('Already saved — ' + code, '⭐'); return; }
+  saved.unshift({ code, description, at: new Date().toISOString() });
+  putSaved(saved);
+  showToast('Saved: ' + code, '⭐');
+}
+function removeSaved(code) {
+  putSaved(getSaved().filter(s => s.code !== code));
+  renderSaved();
+}
+function clearSaved() {
+  putSaved([]);
+  renderSaved();
+}
+function renderSaved() {
+  const list  = document.getElementById('savedList');
+  const saved = getSaved();
+  if (!saved.length) {
+    list.innerHTML = '<div class="text-xs text-gray-400 text-center py-10">No saved codes yet.<br>Click ⭐ Save on any result.</div>';
+    return;
+  }
+  list.innerHTML = `
+    <div class="flex items-center justify-between mb-3">
+      <span class="text-[11px] text-gray-500 dark:text-gray-400">${saved.length} saved code${saved.length!==1?'s':''}</span>
+      <button onclick="exportSavedCSV()" class="text-[10px] text-blue-500 hover:text-blue-700 border border-blue-200 dark:border-blue-700 px-2 py-1 rounded-lg">Export CSV</button>
+    </div>
+    ${saved.map(s => `
+    <div class="flex items-start gap-2 border border-gray-100 dark:border-gray-800 rounded-xl p-3 mb-2 hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
+      <div class="flex-1 min-w-0">
+        <p class="mono text-sm font-bold text-blue-700 dark:text-blue-400">${esc(s.code)}</p>
+        <p class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5 leading-snug">${esc(s.description)}</p>
+      </div>
+      <div class="flex flex-col gap-1 shrink-0">
+        <button onclick="copyCode('${esc(s.code)}')" class="text-[10px] font-semibold text-blue-500 border border-blue-200 dark:border-blue-700 px-2 py-0.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/20">Copy</button>
+        <button onclick="removeSaved('${esc(s.code)}')" class="text-[10px] font-semibold text-red-400 border border-red-200 dark:border-red-800 px-2 py-0.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20">✕</button>
+      </div>
+    </div>`).join('')}`;
+}
+
+// ─── PANELS ───────────────────────────────────────────
+let activePanel = null;
+function openPanel(id) {
+  if (activePanel && activePanel !== id) document.getElementById(activePanel).classList.remove('open');
+  if (id === 'historyPanel') renderHistory();
+  if (id === 'savedPanel')   renderSaved();
+  document.getElementById(id).classList.add('open');
+  document.getElementById('overlay').classList.add('show');
+  activePanel = id;
+}
+function closePanels() {
+  if (activePanel) document.getElementById(activePanel).classList.remove('open');
+  document.getElementById('overlay').classList.remove('show');
+  activePanel = null;
+}
+
+// ─── COPY / EXPORT ────────────────────────────────────
+function copyCode(code) {
+  navigator.clipboard.writeText(code).then(() => showToast('Copied: ' + code, '📋'));
+}
+function copyAllCodes() {
+  const badges = document.querySelectorAll('#codesContainer .mono');
+  if (!badges.length) return;
+  navigator.clipboard.writeText(Array.from(badges).map(b => b.textContent.trim()).join(', '))
+    .then(() => showToast('All codes copied!', '📋'));
+}
+function exportCSV() {
+  const rows = [['Code','Description','Confidence','Category','Rationale']];
+  document.querySelectorAll('#codesContainer .result-card').forEach(card => {
+    const spans = card.querySelectorAll('span');
+    const ps    = card.querySelectorAll('p');
+    rows.push([
+      spans[1]?.textContent?.trim() || '',
+      ps[0]?.textContent?.trim()    || '',
+      spans[2]?.textContent?.trim() || '',
+      spans[3]?.textContent?.trim() || '',
+      (ps[1]?.textContent || '').replace('Rationale — ','').trim()
+    ]);
+  });
+  dlCSV(rows, 'icd10-codes');
+}
+function exportSavedCSV() {
+  const rows = [['Code','Description','Saved At']];
+  getSaved().forEach(s => rows.push([s.code, s.description, s.at]));
+  dlCSV(rows, 'icd10-saved-codes');
+}
+function dlCSV(rows, name) {
+  const csv  = rows.map(r => r.map(v => '"' + String(v).replace(/"/g,'""') + '"').join(',')).join('\n');
+  const link = Object.assign(document.createElement('a'), {
+    href: URL.createObjectURL(new Blob([csv], { type:'text/csv' })),
+    download: name + '-' + new Date().toISOString().slice(0,10) + '.csv'
+  });
+  link.click();
+}
+
+// ─── LOADING ──────────────────────────────────────────
+const BTN_CFG = {
+  notes:     { icon:'🔍', text:'Analyze & Get Codes' },
+  disease:   { icon:'🔬', text:'Find ICD-10 Code' },
+  condition: { icon:'🩺', text:'Get Specific Code' },
+  validator: { icon:'✅', text:'Validate Code' }
+};
+function setLoading(mode, on) {
+  const btn = document.getElementById('btn-'+mode);
+  if (!btn) return;
+  btn.disabled = on;
+  btn.querySelector('.btn-icon').innerHTML = on ? '<span class="loader"></span>' : BTN_CFG[mode].icon;
+  btn.querySelector('.btn-text').textContent = on ? 'Analyzing…' : BTN_CFG[mode].text;
+}
+
+// ─── ERROR / RESULTS ──────────────────────────────────
+function showError(msg) {
+  document.getElementById('errorMsg').textContent = msg;
+  document.getElementById('errorBox').classList.remove('hidden');
+  document.getElementById('errorBox').scrollIntoView({ behavior:'smooth', block:'nearest' });
+}
+function hideError()   { document.getElementById('errorBox').classList.add('hidden'); }
+function hideResults() {
+  document.getElementById('resultsSection').classList.add('hidden');
+  document.getElementById('validatorResult').classList.add('hidden');
+}
+
+// ─── TOAST ────────────────────────────────────────────
+function showToast(msg, icon) {
+  const t = document.getElementById('toast');
+  t.textContent = (icon ? icon + '  ' : '') + msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+// ─── HTML ESCAPE ──────────────────────────────────────
+function esc(str) {
+  const d = document.createElement('div');
+  d.appendChild(document.createTextNode(String(str ?? '')));
+  return d.innerHTML;
+}
+
+// ─── KEYBOARD SHORTCUTS ───────────────────────────────
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if      (currentTab === 'notes')     analyzeNotes();
+    else if (currentTab === 'disease')   lookupDisease();
+    else if (currentTab === 'condition') lookupCondition();
+    else if (currentTab === 'validator') validateCode();
+  }
+  if (e.key === 'Escape') closePanels();
+});
+
+// ─── INIT ─────────────────────────────────────────────
+(function init() {
+  const saved = getSaved();
+  if (saved.length) {
+    const b = document.getElementById('savedBadge');
+    b.textContent = saved.length;
+    b.classList.remove('hidden');
+    b.style.display = 'flex';
+  }
+})();
+</script>
+</body>
+</html>
